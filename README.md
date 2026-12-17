@@ -1,1 +1,0 @@
-# Live_Exposure_Meter
