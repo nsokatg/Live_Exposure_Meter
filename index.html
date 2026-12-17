@@ -82,12 +82,17 @@
     input[type="range"]:active::-webkit-slider-thumb {
       transform: scale(1.12);
     }
-    .reticle-pulse {
+    /* 中央基準を崩さず不透明度のみを穏やかに変化させる */
+    .reticle-center {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      transform: translate(-50%, -50%);
       animation: reticlePulse 2.4s infinite ease-in-out;
     }
     @keyframes reticlePulse {
-      0%, 100% { transform: translate(-50%, -50%) scale(1); opacity: 0.9; }
-      50% { transform: translate(-50%, -50%) scale(1.04); opacity: 0.65; }
+      0%, 100% { opacity: 0.95; }
+      50% { opacity: 0.65; }
     }
     .live-dot {
       animation: liveBlink 1.4s infinite ease-in-out;
@@ -138,7 +143,7 @@
       <!-- 左カラム：ライブカメラプレビュー＆測光レティクル -->
       <div class="lg:col-span-6 bg-white rounded-2xl border border-pastel-border p-4 soft-shadow flex flex-col justify-between">
         <div>
-          <div class="flex items-center justify-between mb-2.5">
+          <div class="flex items-center justify-between mb-2.5 gap-2">
             <div class="flex items-center gap-2">
               <span id="statusBadge" class="inline-flex items-center gap-1.5 text-xs font-semibold px-2.5 py-1 rounded-full bg-pastel-surface text-pastel-muted">
                 <span id="statusDot" class="w-2 h-2 rounded-full bg-slate-400"></span>
@@ -153,8 +158,8 @@
             </div>
           </div>
 
-          <!-- ファインダービュー -->
-          <div id="viewfinderBox" class="relative w-full aspect-[4/3] bg-slate-900 rounded-xl overflow-hidden border border-pastel-border select-none">
+          <!-- ファインダービュー（スマホ縦画面では aspect-[3/4]、PC/横幅広めでは aspect-[4/3]） -->
+          <div id="viewfinderBox" class="relative w-full aspect-[3/4] sm:aspect-[4/3] bg-slate-900 rounded-xl overflow-hidden border border-pastel-border select-none">
             <video id="cameraVideo" class="w-full h-full object-cover hidden" playsinline autoplay muted></video>
             <canvas id="demoCanvas" class="w-full h-full object-cover hidden"></canvas>
             <canvas id="meterCanvas" class="hidden"></canvas>
@@ -201,9 +206,17 @@
                 <div></div>
               </div>
 
-              <!-- 中央レティクル円 -->
-              <div id="reticleCircle" class="reticle-pulse absolute top-1/2 left-1/2 w-20 h-20 rounded-full border-2 border-amber-300 shadow-[0_0_0_9999px_rgba(0,0,0,0.22)] flex items-center justify-center">
+              <!-- 周辺減光マスク（中央円をくり抜いた擬似表現） -->
+              <div id="reticleDimMask" class="absolute inset-0 bg-black/20" style="mask-image: radial-gradient(circle at center, transparent 36px, black 37px); -webkit-mask-image: radial-gradient(circle at center, transparent 36px, black 37px);"></div>
+
+              <!-- 中央レティクル円（常にファインダー中央に配置） -->
+              <div id="reticleCircle" class="reticle-center w-[72px] h-[72px] rounded-full border-2 border-amber-300 flex items-center justify-center">
                 <div class="w-1.5 h-1.5 rounded-full bg-amber-300"></div>
+                <!-- 十字ガイド線 -->
+                <span class="absolute -left-2.5 w-2 h-[1.5px] bg-amber-300/80"></span>
+                <span class="absolute -right-2.5 w-2 h-[1.5px] bg-amber-300/80"></span>
+                <span class="absolute -top-2.5 h-2 w-[1.5px] bg-amber-300/80"></span>
+                <span class="absolute -bottom-2.5 h-2 w-[1.5px] bg-amber-300/80"></span>
               </div>
 
               <!-- 画面上部HUD -->
@@ -532,12 +545,12 @@
       isDemo: false,
       isHold: false,
       calibrationEV: 0.0,
-      rawEv100: 11.0,          // 測定された基準EV100（補正前）
-      smoothedEv100: 11.0,     // 平滑化EV100
+      rawEv100: 11.0,
+      smoothedEv100: 11.0,
       iso: 100,
       aperture: 2.8,
       shutterSec: 1 / 125,
-      compSteps: 0,            // 露出増減ステップ数 (-9 .. +9)
+      compSteps: 0,
       stream: null,
       rafId: null,
       lastMeterTime: 0
@@ -556,6 +569,7 @@
       statusText: document.getElementById('statusText'),
       meteringBtns: document.querySelectorAll('.metering-btn'),
 
+      viewfinderBox: document.getElementById('viewfinderBox'),
       cameraVideo: document.getElementById('cameraVideo'),
       demoCanvas: document.getElementById('demoCanvas'),
       meterCanvas: document.getElementById('meterCanvas'),
@@ -564,6 +578,7 @@
       startDemoBtn: document.getElementById('startDemoBtn'),
       cameraErrorMsg: document.getElementById('cameraErrorMsg'),
       reticleOverlay: document.getElementById('reticleOverlay'),
+      reticleDimMask: document.getElementById('reticleDimMask'),
       reticleCircle: document.getElementById('reticleCircle'),
       hudMeterLabel: document.getElementById('hudMeterLabel'),
       hudHoldBadge: document.getElementById('hudHoldBadge'),
@@ -646,12 +661,10 @@
       return state.smoothedEv100 + state.calibrationEV;
     }
 
-    // 現在ISOでのターゲットEV: EV = EV100 + log2(ISO / 100)
     function getTargetEV() {
       return getCalibratedEv100() + Math.log2(state.iso / 100);
     }
 
-    // 配列から最も近い値のインデックスを返す（対数スケール比較）
     function findClosestIndex(arr, targetVal, getter = (x) => x) {
       let bestIdx = 0;
       let minDiff = Infinity;
@@ -690,7 +703,6 @@
     function rebuildSelects() {
       const scale = getScale();
 
-      // ISO
       els.isoSelect.innerHTML = '';
       scale.iso.forEach((val, idx) => {
         const opt = document.createElement('option');
@@ -700,7 +712,6 @@
       });
       els.isoSlider.max = scale.iso.length - 1;
 
-      // Aperture
       els.apertureSelect.innerHTML = '';
       scale.aperture.forEach((val, idx) => {
         const opt = document.createElement('option');
@@ -710,7 +721,6 @@
       });
       els.apertureSlider.max = scale.aperture.length - 1;
 
-      // Shutter
       els.shutterSelect.innerHTML = '';
       scale.shutter.forEach((item, idx) => {
         const opt = document.createElement('option');
@@ -720,7 +730,6 @@
       });
       els.shutterSlider.max = scale.shutter.length - 1;
 
-      // 現在の値に最も近いインデックスへスナップ
       const isoIdx = findClosestIndex(scale.iso, state.iso);
       const apIdx = findClosestIndex(scale.aperture, state.aperture);
       const shIdx = findClosestIndex(scale.shutter, state.shutterSec, (x) => x.sec);
@@ -751,34 +760,24 @@
     // ==========================================
     // 6. 連動露出計算ロジック
     // ==========================================
-    /**
-     * 現在のEV100に基づいて露出を再計算する
-     * @param {'iso'|'aperture'|'shutter'|null} changedParam 手動で変更されたパラメータ
-     */
     function recalculateExposure(changedParam = null) {
       const scale = getScale();
       const ev100 = getCalibratedEv100();
 
-      // どの項目を「解く（自動変化させる）」かを決定
       let solveFor = 'shutter';
 
       if (changedParam === 'iso') {
-        // ISOを動かした → 絞り優先ならSSを変化、SS優先なら絞りを変化、ISO固定ならSSを変化
         solveFor = state.lockParam === 'shutter' ? 'aperture' : 'shutter';
       } else if (changedParam === 'aperture') {
-        // 絞りを動かした → SS優先ならISOを変化、それ以外はSSを変化
         solveFor = state.lockParam === 'shutter' ? 'iso' : 'shutter';
       } else if (changedParam === 'shutter') {
-        // SSを動かした → 絞り優先ならISOを変化、それ以外は絞りを変化
         solveFor = state.lockParam === 'aperture' ? 'iso' : 'aperture';
       } else {
-        // カメラ測光値がリアルタイムに変わった場合：lockParam以外を動かす
         if (state.lockParam === 'iso') solveFor = 'shutter';
         else if (state.lockParam === 'aperture') solveFor = 'shutter';
         else if (state.lockParam === 'shutter') solveFor = 'aperture';
       }
 
-      // 露出方程式: EV100 = log2(N^2 / t) - log2(ISO / 100)
       if (solveFor === 'shutter') {
         const targetEV = ev100 + Math.log2(state.iso / 100);
         const idealSec = (state.aperture * state.aperture) / Math.pow(2, targetEV);
@@ -808,7 +807,6 @@
       const ev100 = getCalibratedEv100();
       const targetEV = getTargetEV();
 
-      // 測定値表示
       els.ev100Display.textContent = state.isRunning ? ev100.toFixed(1) : '--.-';
       els.targetEvDisplay.textContent = state.isRunning ? targetEV.toFixed(1) : '--.-';
       els.currentIsoBadge.textContent = `ISO ${state.iso}`;
@@ -816,7 +814,6 @@
         ? describeScene(ev100)
         : 'カメラを起動すると輝度を測定します';
 
-      // 実際の設定値から逆算されるEV100との誤差チェック（限界超過検知）
       const actualEv100 = Math.log2((state.aperture * state.aperture) / state.shutterSec) - Math.log2(state.iso / 100);
       const diffEV = actualEv100 - ev100;
 
@@ -838,7 +835,7 @@
 
     function updateSimulation() {
       const scale = getScale();
-      const deltaEV = state.compSteps * scale.stepEV; // +なら明るくする、-なら暗くする
+      const deltaEV = state.compSteps * scale.stepEV;
 
       const signStr = deltaEV > 0 ? '+' : '';
       els.compEvText.textContent = `${signStr}${deltaEV.toFixed(2).replace(/\.00$/, '.0')} EV`;
@@ -848,7 +845,6 @@
       els.compMinLabel.textContent = `-${maxEv} EV`;
       els.compMaxLabel.textContent = `+${maxEv} EV`;
 
-      // ① ISO感度で増減（明るくする = ISOを上げる = 2^deltaEV倍）
       const simIdealIso = state.iso * Math.pow(2, deltaEV);
       const simIsoIdx = findClosestIndex(scale.iso, simIdealIso);
       const simIso = scale.iso[simIsoIdx];
@@ -856,7 +852,6 @@
       els.simIsoSub.textContent = `F${state.aperture} / ${formatShutter(state.shutterSec)}s`;
       els.applySimIsoBtn.dataset.val = simIso;
 
-      // ② 絞り(F値)で増減（明るくする = F値を小さくする = N / 2^(deltaEV/2)）
       const simIdealAp = state.aperture / Math.pow(2, deltaEV / 2);
       const simApIdx = findClosestIndex(scale.aperture, simIdealAp);
       const simAp = scale.aperture[simApIdx];
@@ -864,7 +859,6 @@
       els.simApertureSub.textContent = `ISO ${state.iso} / ${formatShutter(state.shutterSec)}s`;
       els.applySimApertureBtn.dataset.val = simAp;
 
-      // ③ シャッター速度で増減（明るくする = 露光時間を長くする = t * 2^deltaEV）
       const simIdealSh = state.shutterSec * Math.pow(2, deltaEV);
       const simShIdx = findClosestIndex(scale.shutter, simIdealSh, (x) => x.sec);
       const simShObj = scale.shutter[simShIdx];
@@ -885,11 +879,12 @@
         if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
           throw new Error('お使いのブラウザはカメラAPIに対応していません。');
         }
+        const isPortraitViewport = window.innerHeight > window.innerWidth;
         const stream = await navigator.mediaDevices.getUserMedia({
           video: {
             facingMode: { ideal: 'environment' },
-            width: { ideal: 1280 },
-            height: { ideal: 960 }
+            width: { ideal: isPortraitViewport ? 720 : 1280 },
+            height: { ideal: isPortraitViewport ? 960 : 720 }
           },
           audio: false
         });
@@ -909,6 +904,7 @@
         els.stopCameraBtn.classList.remove('hidden');
         els.holdBtn.disabled = false;
 
+        updateReticleVisual();
         updateStatusBadge('live');
         updateHoldUI();
         startMeterLoop();
@@ -932,6 +928,7 @@
       els.stopCameraBtn.classList.remove('hidden');
       els.holdBtn.disabled = false;
 
+      updateReticleVisual();
       updateStatusBadge('demo');
       updateHoldUI();
       startMeterLoop();
@@ -1000,10 +997,60 @@
       }
     }
 
-    // デモ用アニメーション描画（擬似風景）
+    // 測光モードに応じて中央レティクル円サイズとマスクを同期
+    function updateReticleVisual() {
+      const boxW = els.viewfinderBox.clientWidth || 320;
+      let diameterPx = Math.round(boxW * 0.24);
+      if (state.meteringMode === 'spot') {
+        diameterPx = Math.max(64, Math.min(96, Math.round(boxW * 0.24)));
+        els.hudMeterLabel.textContent = 'SPOT METER';
+      } else if (state.meteringMode === 'center') {
+        diameterPx = Math.max(110, Math.min(168, Math.round(boxW * 0.46)));
+        els.hudMeterLabel.textContent = 'CENTER-WEIGHTED';
+      } else {
+        diameterPx = Math.max(160, Math.min(240, Math.round(boxW * 0.68)));
+        els.hudMeterLabel.textContent = 'AVERAGE METER';
+      }
+
+      els.reticleCircle.style.width = `${diameterPx}px`;
+      els.reticleCircle.style.height = `${diameterPx}px`;
+
+      const radiusPx = Math.round(diameterPx / 2);
+      const maskGrad = `radial-gradient(circle at center, transparent ${radiusPx}px, black ${radiusPx + 1}px)`;
+      els.reticleDimMask.style.maskImage = maskGrad;
+      els.reticleDimMask.style.webkitMaskImage = maskGrad;
+    }
+
+    // object-cover で表示されている領域をソース映像（video/canvas）から切り出して meterCanvas に描画
+    function drawVisibleCroppedFrame(sourceEl, srcW, srcH, targetW, targetH) {
+      const boxW = els.viewfinderBox.clientWidth || targetW;
+      const boxH = els.viewfinderBox.clientHeight || targetH;
+      const boxAspect = boxW / Math.max(1, boxH);
+      const srcAspect = srcW / Math.max(1, srcH);
+
+      let sx = 0;
+      let sy = 0;
+      let sw = srcW;
+      let sh = srcH;
+
+      if (srcAspect > boxAspect) {
+        // ソースが横長 → 左右がトリミングされる
+        sh = srcH;
+        sw = Math.round(srcH * boxAspect);
+        sx = Math.round((srcW - sw) / 2);
+      } else if (srcAspect < boxAspect) {
+        // ソースが縦長 → 上下がトリミングされる
+        sw = srcW;
+        sh = Math.round(srcW / boxAspect);
+        sy = Math.round((srcH - sh) / 2);
+      }
+
+      meterCtx.drawImage(sourceEl, sx, sy, sw, sh, 0, 0, targetW, targetH);
+    }
+
     function renderDemoFrame(evVal, timestamp) {
       const w = 320;
-      const h = 240;
+      const h = 426;
       if (els.demoCanvas.width !== w) {
         els.demoCanvas.width = w;
         els.demoCanvas.height = h;
@@ -1020,9 +1067,8 @@
       demoCtx.fillStyle = grad;
       demoCtx.fillRect(0, 0, w, h);
 
-      // 太陽/光源の揺らぎ
       const cx = w * 0.5 + Math.sin(timestamp * 0.001) * 18;
-      const cy = h * 0.45 + Math.cos(timestamp * 0.0013) * 10;
+      const cy = h * 0.5 + Math.cos(timestamp * 0.0013) * 10;
       const sunGrad = demoCtx.createRadialGradient(cx, cy, 4, cx, cy, 65);
       sunGrad.addColorStop(0, `rgba(255, 250, 220, ${0.3 + norm * 0.65})`);
       sunGrad.addColorStop(1, 'rgba(255, 250, 220, 0)');
@@ -1030,10 +1076,9 @@
       demoCtx.fillRect(0, 0, w, h);
     }
 
-    // 映像フレームからEV100を推定するループ（約12fpsで安定測光）
     function startMeterLoop() {
       const sampleW = 96;
-      const sampleH = 72;
+      const sampleH = 96;
       els.meterCanvas.width = sampleW;
       els.meterCanvas.height = sampleH;
 
@@ -1047,7 +1092,6 @@
 
           if (!state.isHold && now - state.lastMeterTime > 80) {
             state.lastMeterTime = now;
-            // 微小な自然ゆらぎを加味
             const jitter = Math.sin(now * 0.0025) * 0.06;
             state.rawEv100 = baseDemoEv + jitter;
             state.smoothedEv100 = state.smoothedEv100 * 0.7 + state.rawEv100 * 0.3;
@@ -1056,7 +1100,10 @@
         } else if (els.cameraVideo.readyState >= 2) {
           if (!state.isHold && now - state.lastMeterTime > 85) {
             state.lastMeterTime = now;
-            meterCtx.drawImage(els.cameraVideo, 0, 0, sampleW, sampleH);
+            const vw = els.cameraVideo.videoWidth || 640;
+            const vh = els.cameraVideo.videoHeight || 480;
+            drawVisibleCroppedFrame(els.cameraVideo, vw, vh, sampleW, sampleH);
+
             const imgData = meterCtx.getImageData(0, 0, sampleW, sampleH).data;
 
             let weightedLumSum = 0;
@@ -1072,14 +1119,14 @@
 
                 let w = 1.0;
                 if (state.meteringMode === 'spot') {
-                  if (distSq > 0.065) continue; // 中央スポット円のみ
+                  // 中央直径約24%相当の円内のみ測光（radius = 0.24 -> distSq <= 0.0576）
+                  if (distSq > 0.0576) continue;
                   w = 1.0;
                 } else if (state.meteringMode === 'center') {
                   w = Math.exp(-distSq * 2.2);
                 }
 
                 const idx = (y * sampleW + x) * 4;
-                // sRGBリニア近似輝度 (Rec.709)
                 const r = Math.pow(imgData[idx] / 255, 2.2);
                 const g = Math.pow(imgData[idx + 1] / 255, 2.2);
                 const b = Math.pow(imgData[idx + 2] / 255, 2.2);
@@ -1091,7 +1138,6 @@
             }
 
             const avgLum = Math.max(0.0005, weightedLumSum / Math.max(1, weightTotal));
-            // 18%グレー基準の標準Webカメラ輝度→EV100マッピング
             const measuredEv100 = Math.max(0, Math.min(18, Math.log2(avgLum / 0.18) + 12.2));
             state.rawEv100 = measuredEv100;
             state.smoothedEv100 = state.smoothedEv100 * 0.75 + measuredEv100 * 0.25;
@@ -1108,7 +1154,12 @@
     // ==========================================
     // 9. イベントリスナー登録
     // ==========================================
-    // 1/3段・1/2段切り替え
+    window.addEventListener('resize', () => {
+      if (state.isRunning) {
+        updateReticleVisual();
+      }
+    });
+
     function setStepMode(mode) {
       state.stepMode = mode;
       const isThird = mode === 'third';
@@ -1127,7 +1178,6 @@
     els.stepThirdBtn.addEventListener('click', () => setStepMode('third'));
     els.stepHalfBtn.addEventListener('click', () => setStepMode('half'));
 
-    // 測光モード切り替え
     els.meteringBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
         state.meteringMode = btn.dataset.metering;
@@ -1137,24 +1187,10 @@
             ? 'metering-btn px-2 py-1 rounded-md font-semibold bg-white text-pastel-primary shadow-sm transition'
             : 'metering-btn px-2 py-1 rounded-md font-medium text-pastel-muted hover:text-pastel-text transition';
         });
-
-        if (state.meteringMode === 'spot') {
-          els.reticleCircle.style.width = '72px';
-          els.reticleCircle.style.height = '72px';
-          els.hudMeterLabel.textContent = 'SPOT METER';
-        } else if (state.meteringMode === 'center') {
-          els.reticleCircle.style.width = '140px';
-          els.reticleCircle.style.height = '140px';
-          els.hudMeterLabel.textContent = 'CENTER-WEIGHTED';
-        } else {
-          els.reticleCircle.style.width = '210px';
-          els.reticleCircle.style.height = '210px';
-          els.hudMeterLabel.textContent = 'AVERAGE METER';
-        }
+        updateReticleVisual();
       });
     });
 
-    // カメラ起動・停止・ホールド
     els.startCameraBtn.addEventListener('click', startCamera);
     els.startDemoBtn.addEventListener('click', startDemoMode);
     els.stopCameraBtn.addEventListener('click', stopAll);
@@ -1165,7 +1201,6 @@
       updateHoldUI();
     });
 
-    // キャリブレーション補正
     function adjustCalibration(delta) {
       state.calibrationEV = Math.round((state.calibrationEV + delta) * 10) / 10;
       state.calibrationEV = Math.max(-3.0, Math.min(3.0, state.calibrationEV));
@@ -1176,7 +1211,6 @@
     els.calMinusBtn.addEventListener('click', () => adjustCalibration(-0.3));
     els.calPlusBtn.addEventListener('click', () => adjustCalibration(0.3));
 
-    // 優先固定モード切り替え
     els.lockBtns.forEach((btn) => {
       btn.addEventListener('click', () => {
         state.lockParam = btn.dataset.lock;
@@ -1195,7 +1229,6 @@
       });
     });
 
-    // ISO 操作
     function setIsoByIndex(idx) {
       const scale = getScale();
       const clamped = Math.max(0, Math.min(scale.iso.length - 1, idx));
@@ -1207,7 +1240,6 @@
     els.isoMinusBtn.addEventListener('click', () => setIsoByIndex(parseInt(els.isoSlider.value, 10) - 1));
     els.isoPlusBtn.addEventListener('click', () => setIsoByIndex(parseInt(els.isoSlider.value, 10) + 1));
 
-    // 絞り 操作
     function setApertureByIndex(idx) {
       const scale = getScale();
       const clamped = Math.max(0, Math.min(scale.aperture.length - 1, idx));
@@ -1219,7 +1251,6 @@
     els.apertureMinusBtn.addEventListener('click', () => setApertureByIndex(parseInt(els.apertureSlider.value, 10) - 1));
     els.aperturePlusBtn.addEventListener('click', () => setApertureByIndex(parseInt(els.apertureSlider.value, 10) + 1));
 
-    // シャッター速度 操作
     function setShutterByIndex(idx) {
       const scale = getScale();
       const clamped = Math.max(0, Math.min(scale.shutter.length - 1, idx));
@@ -1231,7 +1262,6 @@
     els.shutterMinusBtn.addEventListener('click', () => setShutterByIndex(parseInt(els.shutterSlider.value, 10) - 1));
     els.shutterPlusBtn.addEventListener('click', () => setShutterByIndex(parseInt(els.shutterSlider.value, 10) + 1));
 
-    // 1/3段・1/2段 露出増減シミュレーション操作
     function setCompSteps(steps) {
       state.compSteps = Math.max(-9, Math.min(9, steps));
       els.compSlider.value = state.compSteps;
@@ -1242,7 +1272,6 @@
     els.compPlusBtn.addEventListener('click', () => setCompSteps(state.compSteps + 1));
     els.compResetBtn.addEventListener('click', () => setCompSteps(0));
 
-    // シミュレーション値のメイン反映
     els.applySimIsoBtn.addEventListener('click', () => {
       state.iso = parseFloat(els.applySimIsoBtn.dataset.val);
       syncControlsFromState();
